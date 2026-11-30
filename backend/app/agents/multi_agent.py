@@ -2,9 +2,11 @@
 
 A supervisor LLM routes the task between specialist workers
 (researcher / writer / analyst) until it decides to FINISH.
-Guard-railed by a max hop count.
+Guard‑railed by a max hop count.
 """
 import json
+from typing import Any, Dict, List
+
 from langgraph.graph import StateGraph, END
 from app.agents.state import SupervisorState
 from app.agents.tools import kb_search
@@ -14,37 +16,61 @@ WORKERS = ["researcher", "writer", "analyst"]
 MAX_HOPS = 12
 
 
-def build_workflow_graph(workspace_id: str):
+def build_workflow_graph(workspace_id: str) -> Any:
+    """Create and compile a LangGraph workflow for a given workspace.
+
+    The graph consists of a *supervisor* node that decides which specialist
+    worker should act next, and three worker nodes (researcher, writer, analyst).
+    The supervisor enforces a hop limit to avoid infinite loops.
+    """
     llm = get_chat_model(temperature=0.2)
 
-    def supervisor(state: SupervisorState):
-        history = "\n".join(f"{m['agent']}: {m['content'][:600]}" for m in state["messages"])
+    def supervisor(state: SupervisorState) -> Dict[str, Any]:
+        """Supervisor node – decides the next agent or finishes.
+
+        It builds a short history of prior messages, asks the LLM for a JSON
+        decision, and returns the updated state.  If the LLM response cannot be
+        parsed, the workflow falls back to ``FINISH``.
+        """
+        history = "\n".join(
+            f"{m['agent']}: {m['content'][:600]}" for m in state["messages"]
+        )
         resp = llm.invoke([
             ("system",
              "You are a supervisor routing work between agents: researcher (gathers facts), "
              "writer (drafts prose), analyst (numbers, pros/cons, structure). "
-             'Reply with JSON only: {"next": "researcher|writer|analyst|FINISH", "instruction": "..."}'),
+             "Reply with JSON only: {\"next\": \"researcher|writer|analyst|FINISH\", \"instruction\": \"...\"}"),
             ("user", f"Task: {state['task']}\n\nWork so far:\n{history or '(none)'}"),
         ])
+        # Defensive handling – ``resp.content`` may be missing or malformed.
+        content = getattr(resp, "content", "") or ""
         try:
-            decision = json.loads(resp.content.strip().strip("`").removeprefix("json"))
+            decision = json.loads(
+                content.strip().strip("`").removeprefix("json").strip()
+            )
         except (json.JSONDecodeError, AttributeError):
             decision = {"next": "FINISH", "instruction": ""}
         nxt = decision.get("next", "FINISH")
         if state["hops"] >= MAX_HOPS:
             nxt = "FINISH"
-        return {"next": nxt, "hops": state["hops"] + 1,
-                "messages": [{"agent": "supervisor", "content": decision.get("instruction", "")}]}
+        return {
+            "next": nxt,
+            "hops": state["hops"] + 1,
+            "messages": [{"agent": "supervisor", "content": decision.get("instruction", "")}],
+        }
 
     def make_worker(name: str, system: str):
-        def worker(state: SupervisorState):
-            instruction = state["messages"][-1]["content"] if state["messages"] else state["task"]
+        """Factory that creates a worker node for *name* with the given system prompt."""
+        def worker(state: SupervisorState) -> Dict[str, List[Dict[str, str]]]:
+            instruction = (
+                state["messages"][-1]["content"] if state["messages"] else state["task"]
+            )
             context = kb_search(workspace_id, instruction) if name == "researcher" else ""
             resp = llm.invoke([
                 ("system", system),
                 ("user", f"Overall task: {state['task']}\nYour instruction: {instruction}\n{context}"),
             ])
-            return {"messages": [{"agent": name, "content": resp.content}]}
+            return {"messages": [{"agent": name, "content": getattr(resp, "content", "")} ]}
         return worker
 
     g = StateGraph(SupervisorState)
@@ -54,7 +80,8 @@ def build_workflow_graph(workspace_id: str):
     g.add_node("analyst", make_worker("analyst", "You analyze: numbers, comparisons, risks, recommendations."))
     g.set_entry_point("supervisor")
     g.add_conditional_edges(
-        "supervisor", lambda s: s["next"],
+        "supervisor",
+        lambda s: s["next"],
         {**{w: w for w in WORKERS}, "FINISH": END},
     )
     for w in WORKERS:
@@ -62,9 +89,17 @@ def build_workflow_graph(workspace_id: str):
     return g.compile()
 
 
-def run_workflow(workspace_id: str, task: str) -> dict:
+def run_workflow(workspace_id: str, task: str) -> Dict[str, Any]:
+    """Execute the multi‑agent workflow for *task* in *workspace_id*.
+
+    Returns a dictionary containing the final result and the full trace of
+    messages exchanged between agents.
+    """
     graph = build_workflow_graph(workspace_id)
     result = graph.invoke({"task": task, "messages": [], "next": "", "hops": 0})
     trace = result["messages"]
-    final = next((m["content"] for m in reversed(trace) if m["agent"] != "supervisor"), "")
+    final = next(
+        (m["content"] for m in reversed(trace) if m["agent"] != "supervisor"),
+        "",
+    )
     return {"result": final, "trace": trace}
