@@ -1,8 +1,8 @@
-"""Multi-Agent Workflow — supervisor pattern (LangGraph).
+"""Multi‑Agent Workflow — supervisor pattern (LangGraph).
 
 A supervisor LLM routes the task between specialist workers
 (researcher / writer / analyst) until it decides to FINISH.
-Guard-railed by a max hop count.
+Guard‑railed by a max hop count.
 """
 import json
 from langgraph.graph import StateGraph, END
@@ -18,7 +18,9 @@ def build_workflow_graph(workspace_id: str):
     llm = get_chat_model(temperature=0.2)
 
     def supervisor(state: SupervisorState):
-        history = "\n".join(f"{m['agent']}: {m['content'][:600]}" for m in state["messages"])
+        history = "\n".join(
+            f"{m['agent']}: {m['content'][:600]}" for m in state["messages"]
+        )
         resp = llm.invoke([
             ("system",
              "You are a supervisor routing work between agents: researcher (gathers facts), "
@@ -26,19 +28,27 @@ def build_workflow_graph(workspace_id: str):
              'Reply with JSON only: {"next": "researcher|writer|analyst|FINISH", "instruction": "..."}'),
             ("user", f"Task: {state['task']}\n\nWork so far:\n{history or '(none)'}"),
         ])
+        # Defensive JSON extraction – the LLM may include back‑ticks or the word "json".
+        content = resp.content or ""
+        cleaned = content.strip().strip("`").removeprefix("json").strip()
         try:
-            decision = json.loads(resp.content.strip().strip("`").removeprefix("json"))
-        except (json.JSONDecodeError, AttributeError):
+            decision = json.loads(cleaned)
+        except json.JSONDecodeError:
             decision = {"next": "FINISH", "instruction": ""}
         nxt = decision.get("next", "FINISH")
         if state["hops"] >= MAX_HOPS:
             nxt = "FINISH"
-        return {"next": nxt, "hops": state["hops"] + 1,
-                "messages": [{"agent": "supervisor", "content": decision.get("instruction", "")}]}
+        return {
+            "next": nxt,
+            "hops": state["hops"] + 1,
+            "messages": [{"agent": "supervisor", "content": decision.get("instruction", "")}],
+        }
 
     def make_worker(name: str, system: str):
         def worker(state: SupervisorState):
-            instruction = state["messages"][-1]["content"] if state["messages"] else state["task"]
+            instruction = (
+                state["messages"][-1]["content"] if state["messages"] else state["task"]
+            )
             context = kb_search(workspace_id, instruction) if name == "researcher" else ""
             resp = llm.invoke([
                 ("system", system),
