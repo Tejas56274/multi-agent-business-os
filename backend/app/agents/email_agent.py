@@ -1,4 +1,5 @@
 """Email Assistant — drafting and replying with tone control."""
+import re
 from app.services.llm import complete
 
 
@@ -11,7 +12,10 @@ async def draft_email(intent: str, context: str, tone: str) -> dict:
         ("user", f"Goal: {intent}\n\nBackground/thread:\n{context or '(none)'}"),
     ])
     lines = content.splitlines()
-    subject = lines[0].removeprefix("Subject:").strip() if lines else ""
+    # Extract subject line robustly (case‑insensitive, tolerant of leading whitespace)
+    subject_line = lines[0] if lines else ""
+    match = re.search(r"subject\s*:\s*(.*)", subject_line, re.IGNORECASE)
+    subject = match.group(1).strip() if match else subject_line.strip()
     body = "\n".join(lines[1:]).strip()
     return {"subject": subject, "body": body}
 
@@ -23,5 +27,10 @@ async def reply_email(thread: str, instruction: str) -> dict:
         ("user", f"Thread:\n{thread}\n\nInstruction: {instruction}"),
     ])
     lines = content.splitlines()
-    return {"subject": lines[0].removeprefix("Subject:").strip() if lines else "",
-            "body": "\n".join(lines[1:]).strip()}
+    subject_line = lines[0] if lines else ""
+    match = re.search(r"subject\s*:\s*(.*)", subject_line, re.IGNORECASE)
+    subject = match.group(1).strip() if match else subject_line.strip()
+    return {
+        "subject": subject,
+        "body": "\n".join(lines[1:]).strip(),
+    }
