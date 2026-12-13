@@ -1,5 +1,22 @@
 """Email Assistant — drafting and replying with tone control."""
+import re
 from app.services.llm import complete
+
+
+def _clean_llm_output(text: str) -> str:
+    """Remove common markdown wrappers and leading identifiers.
+
+    LLMs often wrap JSON in backticks or a ``json`` code fence. This helper
+    strips those wrappers and any surrounding whitespace, returning the raw
+    JSON string ready for parsing.
+    """
+    # Strip surrounding whitespace first
+    cleaned = text.strip()
+    # Remove surrounding backticks (```, ```` etc.)
+    cleaned = re.sub(r"^`{3,}\s*|\s*`{3,}$", "", cleaned)
+    # Remove an optional leading language identifier like 'json'
+    cleaned = re.sub(r"^json\s*", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip()
 
 
 async def draft_email(intent: str, context: str, tone: str) -> dict:
@@ -10,7 +27,8 @@ async def draft_email(intent: str, context: str, tone: str) -> dict:
          "Be concise; no placeholders left unfilled unless unavoidable."),
         ("user", f"Goal: {intent}\n\nBackground/thread:\n{context or '(none)'}"),
     ])
-    lines = content.splitlines()
+    cleaned = _clean_llm_output(content)
+    lines = cleaned.splitlines()
     subject = lines[0].removeprefix("Subject:").strip() if lines else ""
     body = "\n".join(lines[1:]).strip()
     return {"subject": subject, "body": body}
@@ -22,6 +40,9 @@ async def reply_email(thread: str, instruction: str) -> dict:
                    "First line: 'Subject: Re: ...', then blank line, then body."),
         ("user", f"Thread:\n{thread}\n\nInstruction: {instruction}"),
     ])
-    lines = content.splitlines()
-    return {"subject": lines[0].removeprefix("Subject:").strip() if lines else "",
-            "body": "\n".join(lines[1:]).strip()}
+    cleaned = _clean_llm_output(content)
+    lines = cleaned.splitlines()
+    return {
+        "subject": lines[0].removeprefix("Subject:").strip() if lines else "",
+        "body": "\n".join(lines[1:]).strip()
+    }
