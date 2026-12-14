@@ -4,6 +4,21 @@ from app.services.rag.chunker import chunk_text
 from app.services.llm import get_chat_model
 
 
+def _extract_json_from_response(text: str) -> str:
+    """Strip markdown fences, backticks, and optional leading "json" token.
+
+    Returns the substring starting at the first "{" character, suitable for
+    ``json.loads``.
+    """
+    cleaned = text.strip().strip("`")
+    if cleaned.lower().startswith("json"):
+        cleaned = cleaned[4:].lstrip()
+    brace_index = cleaned.find("{")
+    if brace_index != -1:
+        cleaned = cleaned[brace_index:]
+    return cleaned
+
+
 def summarize_meeting(transcript: str) -> dict:
     llm = get_chat_model(temperature=0.2)
     chunks = chunk_text(transcript) or [transcript]
@@ -21,8 +36,8 @@ def summarize_meeting(transcript: str) -> dict:
                    '{"summary": "...", "decisions": ["..."], "action_items": [{"owner": "", "task": "", "due": ""}]}'),
         ("user", "\n\n".join(partials)),
     ])
-    text = resp.content.strip().strip("`").removeprefix("json").strip()
     try:
-        return json.loads(text)
+        json_text = _extract_json_from_response(resp.content)
+        return json.loads(json_text)
     except json.JSONDecodeError:
         return {"summary": resp.content, "decisions": [], "action_items": []}

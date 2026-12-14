@@ -14,6 +14,25 @@ WORKERS = ["researcher", "writer", "analyst"]
 MAX_HOPS = 12
 
 
+def _extract_json_from_response(text: str) -> str:
+    """Return a JSON string extracted from an LLM response.
+
+    The LLM may wrap the JSON in backticks, markdown fences, or prepend the word
+    "json" (case‑insensitive). This helper strips those decorations and returns the
+    substring starting at the first "{" character, which is then safe to feed to
+    ``json.loads``.
+    """
+    cleaned = text.strip().strip("`")
+    # Remove an optional leading "json" token (case‑insensitive)
+    if cleaned.lower().startswith("json"):
+        cleaned = cleaned[4:].lstrip()
+    # Find the first opening brace – the start of the JSON payload
+    brace_index = cleaned.find("{")
+    if brace_index != -1:
+        cleaned = cleaned[brace_index:]
+    return cleaned
+
+
 def build_workflow_graph(workspace_id: str):
     llm = get_chat_model(temperature=0.2)
 
@@ -23,18 +42,22 @@ def build_workflow_graph(workspace_id: str):
             ("system",
              "You are a supervisor routing work between agents: researcher (gathers facts), "
              "writer (drafts prose), analyst (numbers, pros/cons, structure). "
-             'Reply with JSON only: {"next": "researcher|writer|analyst|FINISH", "instruction": "..."}'),
+             "Reply with JSON only: {\"next\": \"researcher|writer|analyst|FINISH\", \"instruction\": \"...\"}"),
             ("user", f"Task: {state['task']}\n\nWork so far:\n{history or '(none)'}"),
         ])
         try:
-            decision = json.loads(resp.content.strip().strip("`").removeprefix("json"))
+            json_text = _extract_json_from_response(resp.content)
+            decision = json.loads(json_text)
         except (json.JSONDecodeError, AttributeError):
             decision = {"next": "FINISH", "instruction": ""}
         nxt = decision.get("next", "FINISH")
         if state["hops"] >= MAX_HOPS:
             nxt = "FINISH"
-        return {"next": nxt, "hops": state["hops"] + 1,
-                "messages": [{"agent": "supervisor", "content": decision.get("instruction", "")}]}
+        return {
+            "next": nxt,
+            "hops": state["hops"] + 1,
+            "messages": [{"agent": "supervisor", "content": decision.get("instruction", "")}],
+        }
 
     def make_worker(name: str, system: str):
         def worker(state: SupervisorState):
