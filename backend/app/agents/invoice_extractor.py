@@ -12,8 +12,14 @@ def extract_invoice_fields(raw_text: str) -> dict:
                    f"(no markdown fences):\n{schema}"),
         ("user", raw_text[:12000]),
     ])
+    # Clean the LLM response to obtain raw JSON text
     text = resp.content.strip().strip("`").removeprefix("json").strip()
-    fields = InvoiceFields.model_validate_json(text)
+    if not text:
+        raise ValueError("LLM returned empty content when extracting invoice fields.")
+    try:
+        fields = InvoiceFields.model_validate_json(text)
+    except Exception as e:
+        raise ValueError(f"Failed to parse invoice fields JSON: {e}")
 
     # sanity check: line items should roughly reconcile with subtotal
     if fields.line_items:
