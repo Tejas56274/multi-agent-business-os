@@ -11,8 +11,16 @@ async def draft_email(intent: str, context: str, tone: str) -> dict:
         ("user", f"Goal: {intent}\n\nBackground/thread:\n{context or '(none)'}"),
     ])
     lines = content.splitlines()
-    subject = lines[0].removeprefix("Subject:").strip() if lines else ""
-    body = "\n".join(lines[1:]).strip()
+    subject = ""
+    body = ""
+    if lines:
+        first_line = lines[0]
+        if first_line.lower().startswith("subject:"):
+            subject = first_line[len("Subject:"):].strip()
+            body = "\n".join(lines[1:]).strip()
+        else:
+            # No explicit subject line; treat entire content as body
+            body = "\n".join(lines).strip()
     return {"subject": subject, "body": body}
 
 
@@ -23,5 +31,13 @@ async def reply_email(thread: str, instruction: str) -> dict:
         ("user", f"Thread:\n{thread}\n\nInstruction: {instruction}"),
     ])
     lines = content.splitlines()
-    return {"subject": lines[0].removeprefix("Subject:").strip() if lines else "",
-            "body": "\n".join(lines[1:]).strip()}
+    subject = ""
+    body = ""
+    if lines:
+        first_line = lines[0]
+        if first_line.lower().startswith("subject:"):
+            subject = first_line[len("Subject:"):].strip()
+            body = "\n".join(lines[1:]).strip()
+        else:
+            body = "\n".join(lines).strip()
+    return {"subject": subject, "body": body}
