@@ -14,6 +14,46 @@ WORKERS = ["researcher", "writer", "analyst"]
 MAX_HOPS = 12
 
 
+def _clean_llm_json(raw: str) -> str:
+    """Strip markdown fences and optional leading ``json`` marker.
+
+    LLMs sometimes wrap JSON in code fences (```json ... ```) or prepend the word
+    ``json``. This helper normalises the response so ``json.loads`` can parse it
+    reliably.
+    """
+    text = raw.strip()
+    # Remove surrounding markdown fences
+    if text.startswith("```"):
+        lines = text.splitlines()
+        # Drop the opening fence (may be ``` or ```json)
+        if lines and lines[0].strip().lower().startswith("```"):
+            lines = lines[1:]
+        # Drop a closing fence if present
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    # Remove a leading "json" token (case‑insensitive)
+    if text.lower().startswith("json"):
+        text = text[4:].strip()
+    return text
+
+
+async def assist(task: str, code: str = "", language: str = ""):
+    user = task
+    if code:
+        user += f"\n\n```{language}\n{code}\n```"
+    async for token in llm.stream_chat([("system", SYSTEM), ("user", user)], temperature=0.1):
+        yield token
+
+
+async def assist(task: str, code: str = "", language: str = ""):
+    user = task
+    if code:
+        user += f"\n\n```{language}\n{code}\n```"
+    async for token in llm.stream_chat([("system", SYSTEM), ("user", user)], temperature=0.1):
+        yield token
+
+
 def build_workflow_graph(workspace_id: str):
     llm = get_chat_model(temperature=0.2)
 
@@ -27,14 +67,18 @@ def build_workflow_graph(workspace_id: str):
             ("user", f"Task: {state['task']}\n\nWork so far:\n{history or '(none)'}"),
         ])
         try:
-            decision = json.loads(resp.content.strip().strip("`").removeprefix("json"))
+            cleaned = _clean_llm_json(resp.content)
+            decision = json.loads(cleaned)
         except (json.JSONDecodeError, AttributeError):
             decision = {"next": "FINISH", "instruction": ""}
         nxt = decision.get("next", "FINISH")
         if state["hops"] >= MAX_HOPS:
             nxt = "FINISH"
-        return {"next": nxt, "hops": state["hops"] + 1,
-                "messages": [{"agent": "supervisor", "content": decision.get("instruction", "")}]}
+        return {
+            "next": nxt,
+            "hops": state["hops"] + 1,
+            "messages": [{"agent": "supervisor", "content": decision.get("instruction", "")}],
+        }
 
     def make_worker(name: str, system: str):
         def worker(state: SupervisorState):
