@@ -18,33 +18,47 @@ def build_workflow_graph(workspace_id: str):
     llm = get_chat_model(temperature=0.2)
 
     def supervisor(state: SupervisorState):
-        history = "\n".join(f"{m['agent']}: {m['content'][:600]}" for m in state["messages"])
+        # Build a concise history for the LLM, keeping only the first 600 chars of each message.
+        history = "\n".join(
+            f"{m['agent']}: {m['content'][:600]}" for m in state["messages"]
+        )
         resp = llm.invoke([
             ("system",
              "You are a supervisor routing work between agents: researcher (gathers facts), "
              "writer (drafts prose), analyst (numbers, pros/cons, structure). "
-             'Reply with JSON only: {"next": "researcher|writer|analyst|FINISH", "instruction": "..."}'),
+             "Reply with JSON only: {\"next\": \"researcher|writer|analyst|FINISH\", \"instruction\": \"...\"}"),
             ("user", f"Task: {state['task']}\n\nWork so far:\n{history or '(none)'}"),
         ])
         try:
-            decision = json.loads(resp.content.strip().strip("`").removeprefix("json"))
+            decision = json.loads(
+                resp.content.strip().strip("`").removeprefix("json").strip()
+            )
         except (json.JSONDecodeError, AttributeError):
             decision = {"next": "FINISH", "instruction": ""}
         nxt = decision.get("next", "FINISH")
         if state["hops"] >= MAX_HOPS:
             nxt = "FINISH"
-        return {"next": nxt, "hops": state["hops"] + 1,
-                "messages": [{"agent": "supervisor", "content": decision.get("instruction", "")}]}
+        # Append supervisor's instruction to the message history instead of overwriting it.
+        new_messages = state["messages"] + [
+            {"agent": "supervisor", "content": decision.get("instruction", "")}
+        ]
+        return {"next": nxt, "hops": state["hops"] + 1, "messages": new_messages}
 
     def make_worker(name: str, system: str):
         def worker(state: SupervisorState):
-            instruction = state["messages"][-1]["content"] if state["messages"] else state["task"]
-            context = kb_search(workspace_id, instruction) if name == "researcher" else ""
+            instruction = (
+                state["messages"][-1]["content"] if state["messages"] else state["task"]
+            )
+            context = (
+                kb_search(workspace_id, instruction) if name == "researcher" else ""
+            )
             resp = llm.invoke([
                 ("system", system),
                 ("user", f"Overall task: {state['task']}\nYour instruction: {instruction}\n{context}"),
             ])
-            return {"messages": [{"agent": name, "content": resp.content}]}
+            # Append the worker's response to the existing message list.
+            new_messages = state["messages"] + [{"agent": name, "content": resp.content}]
+            return {"messages": new_messages}
         return worker
 
     g = StateGraph(SupervisorState)
@@ -66,5 +80,6 @@ def run_workflow(workspace_id: str, task: str) -> dict:
     graph = build_workflow_graph(workspace_id)
     result = graph.invoke({"task": task, "messages": [], "next": "", "hops": 0})
     trace = result["messages"]
+    # Return the most recent non‑supervisor message as the final result.
     final = next((m["content"] for m in reversed(trace) if m["agent"] != "supervisor"), "")
     return {"result": final, "trace": trace}
